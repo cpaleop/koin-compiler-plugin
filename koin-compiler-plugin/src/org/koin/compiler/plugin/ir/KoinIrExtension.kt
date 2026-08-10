@@ -115,12 +115,45 @@ class KoinIrExtension(
             }
         }
 
+        // A3 input prep: union in cross-module DSL definitions reachable from this compile's
+        // modules(...)/includes() edges. Without this, a DSL module loaded via
+        // `modules(dslModule)` at a TYPED `startKoin<T>()` / `@KoinApplication` entry was invisible
+        // to A3 — its defs were collected during the DEFINING Gradle module's own Phase 2 walk, not
+        // this (consuming) compile's, and A3 only ever saw `dslDefinitions` from the latter. That
+        // let a DSL definition's own constructor requirements go completely unchecked whenever an
+        // annotation-based entry point ALSO existed in the same app (issue #85) — Phase 3.1 (the
+        // DSL-only A3 fallback that WOULD catch this) is deliberately gated off whenever a typed/
+        // annotation entry point is present, to avoid re-validating what A3 already covers.
+        // Fail-open reachability (null or empty set) matches Phase 3.1's own semantics: an
+        // unresolvable modules()/includes() argument must not silently narrow what gets checked.
+        //
+        // Gated on `startKoinModules.isNotEmpty()`: with zero resolvable `modules(...)`/`includes(...)`
+        // calls anywhere in this compile, there is nothing for a cross-module DSL definition to be
+        // reachable FROM — most modules in a multi-module app (leaf libraries with no Koin entry
+        // point at all) hit exactly this, so the gate also skips the discovery scan + per-hint
+        // Definition.DslDef reconstruction for the common case where the result would be unused.
+        val crossModuleDslDefinitionsForA3: List<Definition> =
+            if (KoinPluginLogger.compileSafetyEnabled && koinTransformer.startKoinModules.isNotEmpty()) {
+                val crossModuleDslDefs = dslHintGenerator.discoverDslDefinitionsFromHints()
+                if (crossModuleDslDefs.isEmpty()) {
+                    emptyList()
+                } else {
+                    val reachableModuleIds = callSiteValidator.computeReachableModules(
+                        koinTransformer.startKoinModules, koinTransformer.moduleIncludes, dslHintGenerator,
+                        koinTransformer.entryModulesIncomplete, koinTransformer.modulesWithIncompleteIncludes
+                    )
+                    callSiteValidator.partitionByReachability(crossModuleDslDefs, reachableModuleIds.orEmpty()).first
+                }
+            } else {
+                emptyList()
+            }
+
         // Phase 3: Transform startKoin<T> { } to inject modules()
         // Transforms: startKoin<MyApp> { printLogger() }
         // Into: startKoin { printLogger(); modules(listOf(Module1().module, ...)) }
-        // A3 full-graph validation includes DSL definitions as providers + consumers
+        // A3 full-graph validation includes DSL definitions (local + reachable cross-module) as providers + consumers
         KoinPluginLogger.debug { "Phase 3: Transforming startKoin calls" }
-        val startKoinTransformer = KoinStartTransformer(pluginContext, moduleFragment, annotationProcessor, safetyValidator, lookupTracker, expectActualTracker, dslDefinitions)
+        val startKoinTransformer = KoinStartTransformer(pluginContext, moduleFragment, annotationProcessor, safetyValidator, lookupTracker, expectActualTracker, dslDefinitions + crossModuleDslDefinitionsForA3)
         moduleFragment.transform(startKoinTransformer, null)
 
         // A3 §4: single graph-verification pass over the reified entry points. Must run before

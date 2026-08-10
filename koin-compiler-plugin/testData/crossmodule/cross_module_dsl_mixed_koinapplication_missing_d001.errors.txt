@@ -1,0 +1,3 @@
+[Koin][KOIN-D001] Missing dependency: feature.MissingDependency
+  required by: dsl:feature.HomeViewModel (parameter 'missing')
+  in module: feature.FeatureUiModule.providers

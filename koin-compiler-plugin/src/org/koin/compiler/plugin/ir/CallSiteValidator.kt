@@ -592,8 +592,13 @@ class CallSiteValidator(private val context: IrPluginContext) {
      * modules still resolves, as does a relay module that includes others but defines nothing.
      * When a dependency predates the carrier its hint is simply absent and the walk falls back to
      * local edges only — the pre-carrier behavior.
+     *
+     * Internal (not private): [org.koin.compiler.plugin.ir.KoinIrExtension] reuses this same walk to
+     * decide which cross-module DSL definitions to union into A3's full-graph validation (issue #85
+     * — a DSL module loaded via `modules(dslModule)` at a TYPED entry was otherwise invisible to A3,
+     * since its defs were collected in the DEFINING compile's own Phase 2, not the consuming app's).
      */
-    private fun computeReachableModules(
+    internal fun computeReachableModules(
         startKoinModules: List<String>,
         moduleIncludes: Map<String, List<String>>,
         dslHintGenerator: DslHintGenerator?,
@@ -627,7 +632,11 @@ class CallSiteValidator(private val context: IrPluginContext) {
         return reachable
     }
 
-    private fun partitionByReachability(
+    /** Visible to [org.koin.compiler.plugin.ir.KoinIrExtension] — reused to filter cross-module DSL
+     *  defs down to what's reachable from an entry point before unioning them into A3 (issue #85).
+     *  An empty [reachableModuleIds] means "unknown" (see [computeReachableModules]) and fails open:
+     *  every definition counts as reachable rather than being silently withheld. */
+    internal fun partitionByReachability(
         dslDefinitions: List<Definition.DslDef>,
         reachableModuleIds: Set<String>
     ): Pair<List<Definition.DslDef>, List<Definition.DslDef>> {

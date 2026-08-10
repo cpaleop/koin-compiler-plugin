@@ -556,8 +556,16 @@ class DslHintGenerator(
     /**
      * Discover DSL definitions from dependency hints as Definition objects.
      * Returns synthetic DslDef objects that serve as providers in graph validation.
+     *
+     * Memoized (`by lazy`), same reasoning as [cachedDslDefinitionTypes]: the underlying
+     * `referenceFunctions` scan plus per-hint `Definition.DslDef` reconstruction (including
+     * re-deriving requirements from each provided class's constructor) is invariant within a
+     * single compile, and both Phase 3.1's DSL-only A3 ([CallSiteValidator.validateDslDefinitionGraph])
+     * and the cross-module union feeding A3 proper ([KoinIrExtension]) can call this in the same compile.
      */
-    fun discoverDslDefinitionsFromHints(): List<Definition.DslDef> {
+    fun discoverDslDefinitionsFromHints(): List<Definition.DslDef> = cachedDslDefinitionsFromHints
+
+    private val cachedDslDefinitionsFromHints: List<Definition.DslDef> by lazy {
         val definitions = mutableListOf<Definition.DslDef>()
         val hintsPackage = KoinModuleFirGenerator.HINTS_PACKAGE
         val defTypeMapping = mapOf(
@@ -634,6 +642,6 @@ class DslHintGenerator(
             KoinPluginLogger.debug { "  Discovered ${definitions.size} DSL definitions from dependency hints" }
         }
 
-        return definitions
+        definitions
     }
 }
