@@ -2,6 +2,7 @@ package org.koin.compiler.plugin.ir
 
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.koin.compiler.plugin.KoinDiagnostic
 import org.koin.compiler.plugin.KoinPluginLogger
 
 /**
@@ -75,7 +76,7 @@ class CompileSafetyValidator(
         // Collect definitions from all modules in the graph — every one needs validation, since
         // there is no A2 pre-pass to have already handled any of them.
         val allDefinitions = mutableListOf<Definition>()
-        var allModulesComplete = true
+        val incompleteModules = mutableListOf<String>()
 
         KoinPluginLogger.debug { "  collecting definitions from all modules:" }
         for (moduleIrClass in allModuleIrClasses) {
@@ -88,7 +89,7 @@ class CompileSafetyValidator(
                 // Local module — collect all definitions (includes cross-module hints)
                 val result = getDefinitionsForModule(moduleClass)
                 allDefinitions.addAll(result.definitions)
-                if (!result.isComplete) allModulesComplete = false
+                if (!result.isComplete) incompleteModules.add(moduleFqName)
                 KoinPluginLogger.debug { "    + $moduleFqName (local): ${result.definitions.size} definitions [complete=${result.isComplete}]" }
             } else {
                 // Cross-module @Configuration module from dependency JAR
@@ -96,7 +97,7 @@ class CompileSafetyValidator(
                 val result = getDefinitionsForDependencyModule(moduleFqName)
                 KoinPluginLogger.debug { "      -> ${result.definitions.size} definitions [complete=${result.isComplete}]" }
                 allDefinitions.addAll(result.definitions)
-                if (!result.isComplete) allModulesComplete = false
+                if (!result.isComplete) incompleteModules.add(moduleFqName)
             }
         }
 
@@ -115,10 +116,13 @@ class CompileSafetyValidator(
         }
         KoinPluginLogger.debug { "  assembled graph: ${_assembledGraphTypes.size} provided types" }
 
-        if (!allModulesComplete) {
+        if (incompleteModules.isNotEmpty()) {
             // Incomplete subgraph: at least one module's definitions couldn't be resolved on this
             // compile classpath (e.g. hint functions unavailable). We cannot prove anything missing.
+            // Never silent (issue #85): withholding validation entirely must be as visible as
+            // running it and finding nothing wrong, or a green build implies a guarantee it never made.
             KoinPluginLogger.debug { "  -> SKIPPED: some dependency modules have incomplete definitions (hint functions unavailable)" }
+            KoinPluginLogger.report(KoinDiagnostic.IncompleteGraphSkipped(appName, incompleteModules))
             return
         }
 

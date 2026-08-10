@@ -6,6 +6,13 @@ module's** package emits each scanned definition exactly once on KLIB-serialized
 
 - `:feature` — declares `@Single class CharactersApiService` / `EpisodesApiService`.
 - `:app` — `@Module @Configuration @ComponentScan("crossmodule.feature")`, depends on `:feature`.
+- `:app` also has `EmptyScanModule` — `@Module @ComponentScan("crossmodule.app.empty")` over a
+  package with zero annotated classes. Regression coverage for the keep-alive scan marker
+  (issue #85, `KoinModuleFirGenerator.moduleScanMarkerHintFunctionName`): a module whose scan
+  finds nothing now emits a zero-parameter marker hint instead of no hint at all, so a downstream
+  consumer can tell "genuinely empty" apart from "hints unavailable". That marker is a new kind of
+  synthetic function this plugin emits, so it needs the same wasmJs/iosArm64 KLIB-serialization
+  proof as everything else here.
 
 The scanned classes reach `:app` only through `:feature`'s generated definition hints. Before the
 fix (`findMatchingDefinitions` returned `localDefinitions + crossModuleDefinitions` undeduplicated),

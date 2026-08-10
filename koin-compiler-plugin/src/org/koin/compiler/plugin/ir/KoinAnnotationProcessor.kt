@@ -138,6 +138,23 @@ class KoinAnnotationProcessor(
         }
     }
 
+    /**
+     * Whether [moduleClassId]'s keep-alive scan marker (issue #85) is present — proof its
+     * @ComponentScan genuinely ran and found nothing, as opposed to hint info being unavailable.
+     * Independent of whether the caller could resolve/read the module class itself: the marker is
+     * looked up purely by name, so it works even in [collectDefinitionsFromDependencyModule]'s
+     * unresolvable-class fallback, which has no way to check `hasComponentScan` off the class.
+     */
+    private fun hasScanMarker(moduleClassId: ClassId): Boolean =
+        cachedReferenceFunctions(
+            CallableId(
+                KoinModuleFirGenerator.HINTS_PACKAGE,
+                KoinModuleFirGenerator.moduleScanMarkerHintFunctionName(
+                    KoinModuleFirGenerator.sanitizeModuleIdForHint(moduleClassId)
+                )
+            )
+        ).isNotEmpty()
+
     /** Exposed for cross-phase validation (A3: startKoin full-graph). */
     val collectedModuleClasses: List<ModuleClass> get() = moduleClasses
 
@@ -893,8 +910,6 @@ class KoinAnnotationProcessor(
         moduleFragment: IrModuleFragment,
         moduleDefinitions: Map<ModuleClass, List<Definition>>
     ) {
-        val hintsPackage = KoinModuleFirGenerator.HINTS_PACKAGE
-
         // Process all @Module classes that have @ComponentScan.
         // @Configuration is for module grouping/auto-loading labels; it must not gate cross-module
         // hint visibility. Without this, a @Module + @ComponentScan (no @Configuration) in a
@@ -921,10 +936,23 @@ class KoinAnnotationProcessor(
         // top-level functions NOT already covered by a @ComponentScan module here (true orphans).
         for (moduleClass in modulesWithScan) {
             val definitions = moduleDefinitions[moduleClass] ?: continue
-            if (definitions.isEmpty()) continue
 
             val moduleClassId = moduleClass.irClass.classIdOrFail
             val sanitizedModuleId = KoinModuleFirGenerator.sanitizeModuleIdForHint(moduleClassId)
+
+            if (definitions.isEmpty()) {
+                // Keep-alive marker (see moduleScanMarkerHintFunctionName) — this module's scan
+                // genuinely found nothing, and that fact must be visible downstream, distinct from
+                // "no hint info exists for this module at all". Reuses the generic zero-parameter
+                // roster shape; the marker's mere EXISTENCE is the payload, same idea as
+                // DslHintGenerator's keep-alive marker for a DSL module that now contributes nothing.
+                val markerFunc = createRosterHintFunction(
+                    KoinModuleFirGenerator.moduleScanMarkerHintFunctionName(sanitizedModuleId),
+                    emptyList()
+                )
+                emitScanHintFile(moduleFragment, moduleClass, moduleClassId, listOf(markerFunc))
+                continue
+            }
 
             KoinPluginLogger.debug { "  Module ${moduleClassId}: generating ${definitions.size} scan hints" }
 
@@ -1030,60 +1058,74 @@ class KoinAnnotationProcessor(
                 KoinPluginLogger.debug { "    + componentscanfunc roster: $defTypeStr lists ${discriminators.size} qualifier(s) -> $rosterName" }
             }
 
-            if (hintFunctions.isEmpty()) continue
-
-            // Batch: create a single IrFile per module containing all hint functions
-            val firModuleData = extractFirModuleData(moduleClass.irClass)
-            if (firModuleData == null) {
-                KoinPluginLogger.debug { "    WARN: No FIR module data for ${moduleClass.irClass.name}, skipping hints" }
-                continue
-            }
-
-            val batchFileName = HintFileNaming.fileName(
-                "koin_hints_", KoinPluginLogger.moduleId, moduleClassId.asSingleFqName().asString(),
-            )
-
-            val sourceFileEntry = try {
-                moduleClass.irClass.fileEntry
-            } catch (_: NotImplementedError) {
-                null
-            }
-            if (sourceFileEntry == null) {
-                KoinPluginLogger.debug { "    WARN: No file entry for ${moduleClass.irClass.name}, skipping hints" }
-                continue
-            }
-
-            val fakeNewPath = Path(sourceFileEntry.name).parent.resolve(batchFileName)
-            val firFile = buildFile {
-                moduleData = firModuleData
-                origin = FirDeclarationOrigin.Synthetic.PluginFile
-                packageDirective = buildPackageDirective { packageFqName = KoinModuleFirGenerator.HINTS_PACKAGE }
-                name = batchFileName
-                // KLIB metadata serialization (Native/JS/Wasm) requires every file to
-                // resolve to an io File; a synthetic file with no sourceFile fails the
-                // wasm/js serializer with "No file found for source null" (KT-82395).
-                sourceFile = syntheticHintSourceFile(fakeNewPath.absolutePathString())
-            }
-
-            val hintFile = IrFileImpl(
-                fileEntry = NaiveSourceBasedFileEntryImpl(fakeNewPath.absolutePathString()),
-                packageFragmentDescriptor = EmptyPackageFragmentDescriptor(
-                    moduleFragment.descriptor,
-                    hintsPackage
-                ),
-                module = moduleFragment
-            ).also { it.metadata = FirMetadataSource.File(firFile) }
-
-            moduleFragment.addFile(hintFile)
-
-            for (func in hintFunctions) {
-                hintFile.addChild(func)
-                func.parent = hintFile
-                context.metadataDeclarationRegistrar.registerFunctionAsMetadataVisible(func)
-            }
-
-            KoinPluginLogger.debug { "    Batched ${hintFunctions.size} hints into single file: $batchFileName" }
+            emitScanHintFile(moduleFragment, moduleClass, moduleClassId, hintFunctions)
         }
+    }
+
+    /**
+     * Batch [hintFunctions] into a single synthetic IrFile for [moduleClass] and register each as
+     * metadata-visible. Shared by both the normal (scan found definitions) and the keep-alive-marker
+     * (scan found nothing) paths in [generateModuleScanHints] — same file shape either way, so a
+     * module's hint file is always regenerated wholesale and never leaves a stale class on disk.
+     */
+    private fun emitScanHintFile(
+        moduleFragment: IrModuleFragment,
+        moduleClass: ModuleClass,
+        moduleClassId: ClassId,
+        hintFunctions: List<IrSimpleFunction>
+    ) {
+        if (hintFunctions.isEmpty()) return
+
+        val firModuleData = extractFirModuleData(moduleClass.irClass)
+        if (firModuleData == null) {
+            KoinPluginLogger.debug { "    WARN: No FIR module data for ${moduleClass.irClass.name}, skipping hints" }
+            return
+        }
+
+        val batchFileName = HintFileNaming.fileName(
+            "koin_hints_", KoinPluginLogger.moduleId, moduleClassId.asSingleFqName().asString(),
+        )
+
+        val sourceFileEntry = try {
+            moduleClass.irClass.fileEntry
+        } catch (_: NotImplementedError) {
+            null
+        }
+        if (sourceFileEntry == null) {
+            KoinPluginLogger.debug { "    WARN: No file entry for ${moduleClass.irClass.name}, skipping hints" }
+            return
+        }
+
+        val fakeNewPath = Path(sourceFileEntry.name).parent.resolve(batchFileName)
+        val firFile = buildFile {
+            moduleData = firModuleData
+            origin = FirDeclarationOrigin.Synthetic.PluginFile
+            packageDirective = buildPackageDirective { packageFqName = KoinModuleFirGenerator.HINTS_PACKAGE }
+            name = batchFileName
+            // KLIB metadata serialization (Native/JS/Wasm) requires every file to
+            // resolve to an io File; a synthetic file with no sourceFile fails the
+            // wasm/js serializer with "No file found for source null" (KT-82395).
+            sourceFile = syntheticHintSourceFile(fakeNewPath.absolutePathString())
+        }
+
+        val hintFile = IrFileImpl(
+            fileEntry = NaiveSourceBasedFileEntryImpl(fakeNewPath.absolutePathString()),
+            packageFragmentDescriptor = EmptyPackageFragmentDescriptor(
+                moduleFragment.descriptor,
+                KoinModuleFirGenerator.HINTS_PACKAGE
+            ),
+            module = moduleFragment
+        ).also { it.metadata = FirMetadataSource.File(firFile) }
+
+        moduleFragment.addFile(hintFile)
+
+        for (func in hintFunctions) {
+            hintFile.addChild(func)
+            func.parent = hintFile
+            context.metadataDeclarationRegistrar.registerFunctionAsMetadataVisible(func)
+        }
+
+        KoinPluginLogger.debug { "    Batched ${hintFunctions.size} hints into single file (${moduleClassId.asSingleFqName()}): $batchFileName" }
     }
 
     /**
@@ -2142,7 +2184,10 @@ class KoinAnnotationProcessor(
             definitions.addAll(orphanDefs.filter { it.returnTypeClass.fqNameWhenAvailable !in existingFqNames })
             definitions.addAll(orphanFuncDefs.filter { it.returnTypeClass.fqNameWhenAvailable !in existingFqNames })
 
-            return DependencyModuleResult(definitions, isComplete = definitions.isNotEmpty())
+            // The class isn't resolvable, so @ComponentScan presence can't be read off it — but the
+            // keep-alive marker (issue #85) is looked up by name alone, and is independent evidence
+            // the scan ran and genuinely found nothing.
+            return DependencyModuleResult(definitions, isComplete = definitions.isNotEmpty() || hasScanMarker(moduleClassId))
         }
 
         val moduleIrClass = moduleClassSymbol.owner
@@ -2230,13 +2275,18 @@ class KoinAnnotationProcessor(
             KoinPluginLogger.debug { "    -> Found ${definitions.size} definitions from $moduleFqName (hasComponentScan=$hasComponentScan)" }
         }
 
-        // Module is complete if it has no @ComponentScan, or if scan definitions were found.
-        // When hint functions are unavailable, discoverModuleScanDefinitions returns empty.
-        // In that case, we can't fully resolve the module's scanned definitions and must
-        // mark it incomplete to skip safety validation.
-        val isComplete = !hasComponentScan || scanDefinitionsFound
+        // Module is complete if it has no @ComponentScan, scan definitions were found, or the
+        // producer's keep-alive marker (issue #85) confirms the scan genuinely ran and found
+        // nothing — a common, ordinary shape (a root aggregator module whose own package has no
+        // annotated classes, relying entirely on `includes(...)`), not a hint failure. Only the
+        // ABSENCE of both real definitions AND the marker means hint functions are truly
+        // unavailable (classpath/IC gap) and we can't fully resolve this module.
+        val scanRanAndFoundNothing = hasComponentScan && !scanDefinitionsFound && hasScanMarker(moduleClassId)
+        val isComplete = !hasComponentScan || scanDefinitionsFound || scanRanAndFoundNothing
         if (!isComplete) {
             KoinPluginLogger.debug { "    -> WARNING: $moduleFqName has @ComponentScan but no scan hints found (hint functions unavailable)" }
+        } else if (scanRanAndFoundNothing) {
+            KoinPluginLogger.debug { "    -> $moduleFqName scan genuinely found nothing (keep-alive marker present) — treated as complete" }
         }
         return DependencyModuleResult(definitions, isComplete = isComplete)
     }

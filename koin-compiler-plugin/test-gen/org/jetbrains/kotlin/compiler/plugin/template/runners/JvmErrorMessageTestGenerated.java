@@ -376,6 +376,12 @@ public class JvmErrorMessageTestGenerated extends AbstractJvmErrorMessageTest {
     }
 
     @Test
+    @TestMetadata("cross_module_incomplete_scan_w004.kt")
+    public void testCross_module_incomplete_scan_w004() {
+      runTest("koin-compiler-plugin/testData/crossmodule/cross_module_incomplete_scan_w004.kt");
+    }
+
+    @Test
     @TestMetadata("cross_module_koinapplication_library_ok.kt")
     public void testCross_module_koinapplication_library_ok() {
       runTest("koin-compiler-plugin/testData/crossmodule/cross_module_koinapplication_library_ok.kt");

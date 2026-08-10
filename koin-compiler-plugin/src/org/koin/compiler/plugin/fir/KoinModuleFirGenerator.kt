@@ -267,6 +267,24 @@ class KoinModuleFirGenerator(session: FirSession) : FirDeclarationGenerationExte
         }
 
         /**
+         * Keep-alive marker for a @ComponentScan module whose scan found ZERO definitions this
+         * compile (issue #85). Without it, an empty-scan module emits no componentscan_* hint at
+         * all — indistinguishable downstream from "the hint mechanism failed to resolve" (classpath
+         * gap, stale IC state). Both looked like `scanDefinitionsFound=false`, so
+         * KoinAnnotationProcessor.collectDefinitionsFromDependencyModule conservatively marked the
+         * WHOLE module incomplete and A3 withheld validation for the entire entry point — even
+         * though "a root module whose own package has no annotated classes, relying entirely on
+         * `includes(...)`" is an ordinary, common shape, not a hint failure.
+         *
+         * Suffixed `__marker` — not a real def-type — so [moduleScanInfoFromHintFunctionName] never
+         * misparses it as a class-hint entry (its defType check would reject "marker" anyway, but
+         * the double underscore keeps it visually distinct from the single-underscore class-hint
+         * pattern, matching `moduleScanFunctionEntryHintName`'s `__q_` convention).
+         */
+        fun moduleScanMarkerHintFunctionName(moduleId: String): Name =
+            Name.identifier("$COMPONENT_SCAN_HINT_PREFIX${moduleId}__marker")
+
+        /**
          * Build hint function name for a module-scoped component scan function definition.
          * Example: ("com_example_CoreModule", "single") -> "componentscanfunc_com_example_CoreModule_single"
          */

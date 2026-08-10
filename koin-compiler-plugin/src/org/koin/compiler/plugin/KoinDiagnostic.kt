@@ -314,6 +314,51 @@ sealed class KoinDiagnostic(
         },
     )
 
+    /**
+     * KOIN-W004 — Full-graph validation (A3) was withheld for an entry point because one or more
+     * modules in its assembled closure could not be fully resolved on this compile's classpath — a
+     * `@ComponentScan` dependency-JAR module whose scan hints are unavailable (see
+     * `KoinAnnotationProcessor.collectDefinitionsFromDependencyModule`'s `isComplete` computation).
+     *
+     * A keep-alive marker hint (`KoinModuleFirGenerator.moduleScanMarkerHintFunctionName`) lets the
+     * plugin tell "this scanned package genuinely has zero definitions" apart from "hints failed to
+     * resolve" — so this now fires only for the latter (a real classpath/IC gap), not the ordinary
+     * case of a root aggregator module whose own package scans empty. Per the doctrine (never report
+     * a graph verified when it wasn't), an incomplete module withholds validation for the ENTIRE
+     * entry point rather than validating against a known-partial provider set, which would risk
+     * false KOIN-D001s on bindings the missing module actually provides.
+     *
+     * Before this diagnostic existed, that withholding was only logged at `debugLogs`-gated DEBUG
+     * severity ([org.koin.compiler.plugin.ir.CompileSafetyValidator.validateFullGraph]) — invisible
+     * at default settings, so `compileSafety = true` (even `strictSafety = true`) gave zero signal
+     * that nothing was actually checked. See
+     * https://github.com/InsertKoinIO/koin-compiler-plugin/issues/85.
+     *
+     * Warning, not error: hard-failing here would break builds whose classpath genuinely can't see
+     * the hints yet for reasons outside the user's control (multi-module build ordering, a stale IC
+     * state) — a defect they didn't introduce. The remedy is disclosure, not a build break: the user
+     * needs to know NO dependency check ran for this entry point, so a real missing binding here
+     * will still crash at runtime exactly as if `compileSafety` were off.
+     */
+    class IncompleteGraphSkipped(
+        entry: String,
+        modules: List<String>,
+    ) : KoinDiagnostic(
+        code = "KOIN-W004",
+        severity = Severity.WARNING,
+        message = buildString {
+            append("Compile-safety SKIPPED for ")
+            append(entry)
+            append(" — the full graph could not be verified because ")
+            append(modules.size)
+            append(if (modules.size == 1) " module has" else " modules have")
+            append(" unresolved definitions (hint functions unavailable): ")
+            append(modules.joinToString(", "))
+            append("\n  No dependency check ran for this entry point — a missing binding here will still crash at runtime.")
+            append("\n  Try a clean rebuild, or verify the module(s) above are fully visible on this compile's classpath.")
+        },
+    )
+
     /** KOIN-A001 — `@KoinViewModel` used without `io.insert-koin:koin-core-viewmodel`. */
     class MissingViewModelArtifact(
         def: String,

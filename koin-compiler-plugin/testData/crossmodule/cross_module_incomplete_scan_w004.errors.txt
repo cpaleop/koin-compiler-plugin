@@ -1,0 +1,3 @@
+[Koin][KOIN-D001] Missing dependency: app.MissingDependency
+  required by: app.NeedsMissing (parameter 'missing')
+  in module: app
